@@ -5,7 +5,7 @@
 // write the same bytes, so it does nothing time- or order-dependent:
 // files are copied in sorted order and the dossier is deterministic.
 
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
@@ -21,9 +21,32 @@ function copyTree(name: string): void {
   cpSync(src, dst, { recursive: true, force: true });
 }
 
+// A previous run's copied tree keeps the repository's read-only modes
+// (0444 files, 0555 directories), so make a stale tree writable before
+// removing it — otherwise rmSync fails with EACCES on a re-run into the
+// same output directory. Symlinks are left alone: rmSync removes the
+// link itself without following it.
+function makeWritable(path: string): void {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink()) return;
+  if (stat.isDirectory()) {
+    chmodSync(path, 0o755);
+    for (const entry of readdirSync(path)) makeWritable(join(path, entry));
+  } else {
+    chmodSync(path, 0o644);
+  }
+}
+
 function main(): void {
-  rmSync(outDir, { recursive: true, force: true });
+  // The grader runs us as an unprivileged user with /output owned by root:
+  // we cannot remove, rename or recreate the output directory itself, so
+  // ensure it exists and clear only the entries inside it.
   mkdirSync(outDir, { recursive: true });
+  for (const entry of readdirSync(outDir)) {
+    const target = join(outDir, entry);
+    makeWritable(target);
+    rmSync(target, { recursive: true, force: true });
+  }
   copyTree('game');
   copyTree('screenshots');
   const dossier = buildDossier(outDir, {
